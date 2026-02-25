@@ -1,0 +1,25 @@
+# Logs and Diagnostics
+*.log
+*.txt
+*.csv
+*.xml
+*.evtx
+*.zip
+*.pcapng
+
+# Backups
+*.wfw
+*.reg
+
+# PowerShell specific
+*.psd1
+*.psm1
+!Utils.ps1
+
+# Editor directories
+.vscode/
+.idea/
+
+# OS specific
+.DS_Store
+Thumbs.db
