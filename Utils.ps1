@@ -8,8 +8,10 @@
 $ErrorActionPreference = 'Stop'
 
 # --- Configuration ---
-$Global:LogRoot = 'C:\Users\Public\Documents\WinHardening_Logs'
-if (-not (Test-Path $Global:LogRoot)) { New-Item -ItemType Directory -Force -Path $Global:LogRoot | Out-Null }
+# Privileged transcripts and diagnostics must not live under Public Documents,
+# which is readable by the Users group. The directory is created and locked
+# down in Initialize-SecureLogRoot before any log file is written.
+$Global:LogRoot = Join-Path $env:ProgramData 'Aegis\Logs'
 
 function Show-Banner {
     Write-Host "    ___    ___________ ___________ " -ForegroundColor Cyan
@@ -29,8 +31,51 @@ function Write-Warn   { param([string]$m) Write-Host ("  ⚠ {0}" -f $m) -Foregr
 function Write-ErrorMsg { param([string]$m) Write-Host ("  ✘ {0}" -f $m) -ForegroundColor Red }
 function Write-DryRun { param([string]$m) Write-Host ("  [DRY] {0}" -f $m) -ForegroundColor DarkGray }
 
+function Initialize-SecureLogRoot {
+    if ([string]::IsNullOrWhiteSpace($env:ProgramData)) {
+        throw 'ProgramData is not defined; cannot create a secure log directory.'
+    }
+
+    $aegisRoot = Join-Path $env:ProgramData 'Aegis'
+    $Global:LogRoot = Join-Path $aegisRoot 'Logs'
+
+    $adminSid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+    $systemSid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
+    $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $propagate = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+
+    foreach ($dir in @($aegisRoot, $Global:LogRoot)) {
+        if (Test-Path -LiteralPath $dir) {
+            $item = Get-Item -LiteralPath $dir -Force
+            if (-not $item.PSIsContainer) {
+                throw "Refusing to use log path because it is not a directory: $dir"
+            }
+            if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to use log path because it is a reparse point: $dir"
+            }
+        } else {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        }
+
+        $acl = Get-Acl -LiteralPath $dir
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.Access)) {
+            [void]$acl.RemoveAccessRule($rule)
+        }
+
+        $acl.SetOwner($adminSid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $adminSid, 'FullControl', $inherit, $propagate, $allow)))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $systemSid, 'FullControl', $inherit, $propagate, $allow)))
+        Set-Acl -LiteralPath $dir -AclObject $acl
+    }
+}
+
 function Start-Log {
     param([string]$ScriptName)
+    Initialize-SecureLogRoot
     Show-Banner
     $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
     $logPath = Join-Path $Global:LogRoot ("{0}_{1}.log" -f $ScriptName, $ts)
