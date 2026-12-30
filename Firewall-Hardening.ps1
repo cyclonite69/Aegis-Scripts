@@ -63,6 +63,21 @@ function Initialize-SecureBackupDirectory {
   Protect-AdminOnlyPath -LiteralPath $LiteralPath -Directory
 }
 
+function Protect-ExistingBackupItem {
+  param([Parameter(Mandatory)][string]$LiteralPath)
+  Get-ChildItem -LiteralPath $LiteralPath -Force | ForEach-Object {
+    if ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Refusing to use firewall backup path because it contains a reparse point: $($_.FullName)"
+    }
+    if ($_.PSIsContainer) {
+      Protect-AdminOnlyPath -LiteralPath $_.FullName -Directory
+      Protect-ExistingBackupItem -LiteralPath $_.FullName
+    } else {
+      Protect-AdminOnlyPath -LiteralPath $_.FullName
+    }
+  }
+}
+
 $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 if ([string]::IsNullOrWhiteSpace($env:ProgramData)) {
   throw 'ProgramData is not defined; cannot create a secure firewall backup directory.'
@@ -71,12 +86,26 @@ $aegisRoot = Join-Path $env:ProgramData 'Aegis'
 $backupDir = Join-Path $aegisRoot 'Firewall_Backups'
 Initialize-SecureBackupDirectory -LiteralPath $aegisRoot
 Initialize-SecureBackupDirectory -LiteralPath $backupDir
-$backupFile = Join-Path $backupDir ("FirewallBackup_{0}.wfw" -f $timestamp)
+Protect-ExistingBackupItem -LiteralPath $backupDir
+$backupFile = Join-Path $backupDir ("FirewallBackup_{0}_{1}.wfw" -f $timestamp, [guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $backupFile) {
+  throw "Refusing to export firewall policy because the backup path already exists: $backupFile"
+}
 
 Write-Step "Exporting current firewall policy to: $backupFile"
 & netsh advfirewall export "$backupFile" | Out-Null
-if (-not (Test-Path -LiteralPath $backupFile)) {
+if ($LASTEXITCODE -ne 0) {
+  throw "Firewall policy export failed with exit code $LASTEXITCODE."
+}
+if (-not (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
   throw "Firewall policy export failed; backup file was not created: $backupFile"
+}
+$exportedBackup = Get-Item -LiteralPath $backupFile -Force
+if ($exportedBackup.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+  throw "Refusing to use firewall backup because it is a reparse point: $backupFile"
+}
+if ($exportedBackup.Length -le 0) {
+  throw "Firewall policy export failed; backup file is empty: $backupFile"
 }
 Protect-AdminOnlyPath -LiteralPath $backupFile
 
