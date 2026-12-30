@@ -53,13 +53,24 @@ if (Test-Path $tshark) {
 
 # Zip it up
 $zipPath = Join-Path $env:USERPROFILE "Downloads\Net_Diag_$ts.zip"
+$zipCreated = $false
 try {
     Write-Step "Zipping results to $zipPath..."
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($diagRoot, $zipPath)
+    $zipCreated = $true
     Write-Ok "Diag complete. Zip file created."
 } catch {
     Write-Warn "Failed to zip results: $($_.Exception.Message)"
+}
+
+if ($zipCreated) {
+    try {
+        Remove-Item -LiteralPath $diagRoot -Recurse -Force
+        Write-Ok "Removed uncompressed diagnostic files."
+    } catch {
+        Write-Warn "Failed to remove uncompressed diagnostic files: $($_.Exception.Message)"
+    }
 }
 
 Stop-Log
