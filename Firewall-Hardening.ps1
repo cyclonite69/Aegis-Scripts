@@ -17,13 +17,68 @@ if (-not $ScriptRoot) { $ScriptRoot = "." }
 Assert-Admin
 Start-Log "Firewall-Hardening"
 
+function Protect-AdminOnlyPath {
+  param(
+    [Parameter(Mandatory)][string]$LiteralPath,
+    [switch]$Directory
+  )
+  $adminSid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+  $systemSid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
+  $acl = Get-Acl -LiteralPath $LiteralPath
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.Access)) {
+    [void]$acl.RemoveAccessRule($rule)
+  }
+  $acl.SetOwner($adminSid)
+  if ($Directory) {
+    $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $propagate = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $adminSid, 'FullControl', $inherit, $propagate, $allow)))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $systemSid, 'FullControl', $inherit, $propagate, $allow)))
+  } else {
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $adminSid, 'FullControl', 'Allow')))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $systemSid, 'FullControl', 'Allow')))
+  }
+  Set-Acl -LiteralPath $LiteralPath -AclObject $acl
+}
+
+function Initialize-SecureBackupDirectory {
+  param([Parameter(Mandatory)][string]$LiteralPath)
+  if (Test-Path -LiteralPath $LiteralPath) {
+    $item = Get-Item -LiteralPath $LiteralPath -Force
+    if (-not $item.PSIsContainer) {
+      throw "Refusing to use firewall backup path because it is not a directory: $LiteralPath"
+    }
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Refusing to use firewall backup path because it is a reparse point: $LiteralPath"
+    }
+  } else {
+    New-Item -ItemType Directory -Force -Path $LiteralPath | Out-Null
+  }
+  Protect-AdminOnlyPath -LiteralPath $LiteralPath -Directory
+}
+
 $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-$backupDir = Join-Path $env:PUBLIC "Documents\Firewall_Backups"
-if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Force -Path $backupDir | Out-Null }
+if ([string]::IsNullOrWhiteSpace($env:ProgramData)) {
+  throw 'ProgramData is not defined; cannot create a secure firewall backup directory.'
+}
+$aegisRoot = Join-Path $env:ProgramData 'Aegis'
+$backupDir = Join-Path $aegisRoot 'Firewall_Backups'
+Initialize-SecureBackupDirectory -LiteralPath $aegisRoot
+Initialize-SecureBackupDirectory -LiteralPath $backupDir
 $backupFile = Join-Path $backupDir ("FirewallBackup_{0}.wfw" -f $timestamp)
 
 Write-Step "Exporting current firewall policy to: $backupFile"
 & netsh advfirewall export "$backupFile" | Out-Null
+if (-not (Test-Path -LiteralPath $backupFile)) {
+  throw "Firewall policy export failed; backup file was not created: $backupFile"
+}
+Protect-AdminOnlyPath -LiteralPath $backupFile
 
 function Disable-RulesByDisplayName {
   param([string[]]$Names)
